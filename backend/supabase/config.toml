@@ -1,0 +1,34 @@
+project_id = "college-transport-management"
+
+[auth]
+enable_signup = false
+
+[functions.start-trip]
+verify_jwt = true
+
+[functions.create-trip]
+verify_jwt = true
+
+[functions.finish-trip]
+verify_jwt = true
+
+[functions.record-attendance]
+verify_jwt = true
+
+[functions.update-location]
+verify_jwt = true
+
+[functions.check-trip-delays]
+verify_jwt = true
+
+[functions.invite-account]
+verify_jwt = true
+
+[functions.request-account]
+verify_jwt = false
+
+[functions.record-payment]
+verify_jwt = true
+
+[functions.report-incident]
+verify_jwt = true

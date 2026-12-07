@@ -1,0 +1,12 @@
+.map-frame{height:clamp(240px,34vw,390px)}
+.map-frame .leaflet-container{height:100%;width:100%;z-index:0}
+.van-map-popup{display:grid;gap:5px;min-width:190px;color:#34443a;font:11px 'DM Sans',sans-serif}
+.van-map-popup strong{font:700 12px 'Manrope','DM Sans',sans-serif}
+.van-map-live,.van-map-stale{font-size:9px;font-weight:800;letter-spacing:.06em}
+.van-map-live{color:#4f8058}
+.van-map-stale{color:#8e7960}
+.gps-alert{margin-top:9px;padding:8px 10px;border:1px solid #f0d2ca;border-radius:4px;background:#fff0ed;color:#a95042;font-size:10px;line-height:1.5}
+.connection-reconnecting{background:#fff3df;color:#946a27}
+.connection-reconnecting span{background:#d49a40}
+
+@media(max-width:600px){.map-frame{height:230px}}

@@ -1,0 +1,45 @@
+.access-request-list {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+}
+
+.access-request-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px;
+  border: 1px solid #e5e9e2;
+  background: #fbfcfa;
+}
+
+.access-request-card > div:first-child {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.access-request-card b {
+  color: #34443a;
+  font-size: 11px;
+}
+
+.access-request-card span,
+.access-request-card small {
+  color: #78857c;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.access-request-view .admin-table th:last-child,
+.access-request-view .admin-table td:last-child {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .access-request-card {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
