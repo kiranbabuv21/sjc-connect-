@@ -233,7 +233,7 @@ function App() {
   if (session && window.location.pathname === '/accept-invitation') return <ResetPasswordScreen invitation />
   if (session && window.location.pathname === '/reset-password') return <ResetPasswordScreen />
   if (!session) {
-    if (window.location.pathname === '/signup') return <SignUpScreen />
+    if (window.location.pathname === '/request-account' || window.location.pathname === '/signup') return <SignUpScreen />
     if (window.location.pathname === '/accept-invitation') return <SignInScreen initialError="This invitation link is invalid or expired. Ask the College Administrator to send a new invitation." />
     if (window.location.pathname === '/reset-password') return <SignInScreen initialError="This password-reset link is invalid or expired. Request a new link from the sign-in screen." />
     if (window.location.pathname === '/administrator-setup') return <SignInScreen initialNotice="First administrator provisioning is restricted to the SJCIT project owner. If you already have an SJCIT account, sign in below; otherwise contact the project owner for approved access." />

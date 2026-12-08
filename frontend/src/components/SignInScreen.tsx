@@ -85,7 +85,7 @@ export default function SignInScreen({ initialError = '', initialNotice = '' }: 
       <section className="auth-panel"><span className="eyebrow">SJCIT · SECURE ACCESS</span><h1>Welcome back.</h1><p>Sign in with your SJCIT-issued account.</p>
         <form onSubmit={submit} className="auth-form"><label>Email address<input ref={emailInput} name="email" type="email" autoComplete="username" required placeholder="Email provided by SJCIT" /></label><label>Password<input name="password" type="password" autoComplete="current-password" required placeholder="Enter your password" /></label>{error && <div className="error-banner">{error}</div>}{notice && <div className="success-banner">{notice}</div>}<button className="primary-button" type="submit" disabled={loading}>{loading ? 'Signing in…' : 'Sign in'} <ArrowRight size={16} /></button><button className="text-button" type="button" onClick={() => void requestPasswordReset()} disabled={resetLoading}>{resetLoading ? 'Sending reset link…' : 'Forgot password?'}</button></form>
         <p className="account-help-note">Administrators use this same sign-in. Access is determined by your SJCIT-approved account role.</p>
-        <a className="text-button" href="/signup">How do I get an account?</a>
+        <a className="text-button" href="/request-account">How do I get an account?</a>
       </section>
     </main>
   )
