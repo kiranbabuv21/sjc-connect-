@@ -8,6 +8,8 @@ import {
   MapPinned, Menu, Navigation, Plus, QrCode, Radio, ShieldCheck, Users, X,
 } from 'lucide-react'
 import QRScanner from './components/QRScanner'
+import AttendanceRecords from './components/AttendanceRecords'
+import ManualAttendanceDialog, { type ManualAttendanceRequest } from './components/ManualAttendanceDialog'
 import AdminWorkspace from './components/AdminWorkspace'
 import BrandLogo from './components/BrandLogo'
 import AuthLoadingScreen from './components/AuthLoadingScreen'
@@ -15,9 +17,10 @@ import SignInScreen from './components/SignInScreen'
 import SignUpScreen from './components/SignUpScreen'
 import ResetPasswordScreen from './components/ResetPasswordScreen'
 import { enqueueAttendance, readAttendanceOutbox, removeAttendance } from './lib/attendanceOutbox'
+import { buildLocationPayload, logGpsDiagnosticError, logGpsDiagnosticOutgoing, logGpsDiagnosticPosition, parseFunctionError } from './lib/gpsLocation'
 import { dateTimeLocalInZoneToUtc, formatDateTimeLocalInZone, formatInstitutionTime, INSTITUTION_TIME_ZONE } from './lib/institutionTime'
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase'
-import type { AppRole, GpsPoint, LateStudentAlert, MapVehicle, Profile, StudentRecord, TransportTrip } from './lib/types'
+import type { AppRole, AttendanceType, GpsPoint, LateStudentAlert, MapVehicle, Profile, StudentRecord, TransportTrip } from './lib/types'
 
 type Page = 'overview' | 'trips' | 'attendance' | 'fleet' | 'reports' | 'admin'
 type AttendanceEvent = { trip_id: string; student_id: string; event_type: 'boarding' | 'dropoff' }
@@ -312,6 +315,7 @@ function Dashboard({ profile, userId, onSignOut, authError }: { profile: Profile
   const [pendingAttendance, setPendingAttendance] = useState<Awaited<ReturnType<typeof readAttendanceOutbox>>>([])
   const [syncingAttendance, setSyncingAttendance] = useState(false)
   const outboxSyncInProgress = useRef(false)
+  const gpsClockOffsetMs = useRef(0)
   const [checkingDelays, setCheckingDelays] = useState(false)
   const [freshnessClock, setFreshnessClock] = useState(Date.now())
   const [mobileNav, setMobileNav] = useState(false)
@@ -517,7 +521,11 @@ function Dashboard({ profile, userId, onSignOut, authError }: { profile: Profile
           return latest
         })
         setRoutePaths(nextRoutePaths)
-        setSelectedTripId((current) => nextTrips.some((trip) => trip.id === current) ? current : nextTrips[0]?.id ?? '')
+        setSelectedTripId((current) => {
+          const currentTrip = nextTrips.find((trip) => trip.id === current)
+          if (currentTrip && isAttendanceEligibleStatus(currentTrip.status)) return current
+          return nextTrips.find((trip) => isAttendanceEligibleStatus(trip.status))?.id ?? currentTrip?.id ?? nextTrips[0]?.id ?? ''
+        })
         setDataError(loadErrors.join('; '))
         setLoading(false)
       }
@@ -661,47 +669,79 @@ function Dashboard({ profile, userId, onSignOut, authError }: { profile: Profile
       requestInFlight = true
       navigator.geolocation.getCurrentPosition((position) => {
         if (!alive) { requestInFlight = false; return }
-        setLocationStatus('sending')
-        void client.functions.invoke('update-location', {
-          body: {
-            tripId: selectedTrip.id,
-            eventId: crypto.randomUUID(),
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-            accuracyM: position.coords.accuracy,
-            capturedAt: new Date(position.timestamp).toISOString(),
-          },
-        }).then(({ data, error }) => {
-          if (!alive) return
-          if (error) {
-            setLocationStatus('error')
-            setLocationError(!navigator.onLine
-              ? 'Network unavailable. GPS sharing will retry automatically when the connection returns.'
-              : `GPS location could not be saved: ${error.message}`)
-            return
-          }
-          const location = data?.location
-          if (typeof location?.recorded_at !== 'string') {
-            setLocationStatus('error')
-            setLocationError('GPS update was accepted without a server timestamp. The map will wait for a valid update.')
-            return
-          }
-          setGpsByTrip((current) => ({
-            ...current,
-            [selectedTrip.id]: {
-              latitude: position.coords.latitude,
-              longitude: position.coords.longitude,
-              accuracyM: position.coords.accuracy,
-              recordedAt: location.recorded_at,
-            },
-          }))
-          setLocationStatus('sent')
-          setLocationError('')
-        }).catch((error: unknown) => {
-          if (!alive) return
+        logGpsDiagnosticPosition(position) // GPS_DIAGNOSTIC
+        const eventId = crypto.randomUUID()
+        const initialPayload = buildLocationPayload(selectedTrip.id, position, {
+          eventId,
+          clockOffsetMs: gpsClockOffsetMs.current,
+        })
+        if (!initialPayload.ok) {
+          requestInFlight = false
           setLocationStatus('error')
-          setLocationError(`GPS location could not be saved: ${error instanceof Error ? error.message : 'Unexpected network error'}`)
-        }).finally(() => { requestInFlight = false })
+          setLocationError(initialPayload.error)
+          return
+        }
+
+        const publishLocation = async (
+          payload: typeof initialPayload.payload,
+          retriedClockSkew: boolean,
+        ) => {
+          setLocationStatus('sending')
+          logGpsDiagnosticOutgoing(payload, retriedClockSkew) // GPS_DIAGNOSTIC
+          try {
+            const { data, error } = await client.functions.invoke('update-location', {
+              body: payload,
+            })
+            if (!alive) return
+            if (error) {
+              const parsedError = await parseFunctionError(error)
+              if (!alive) return
+              logGpsDiagnosticError(parsedError) // GPS_DIAGNOSTIC
+              if (!retriedClockSkew && parsedError.code === 'gps_timestamp_invalid' && parsedError.serverTime) {
+                const serverMs = Date.parse(parsedError.serverTime)
+                if (Number.isFinite(serverMs)) {
+                  gpsClockOffsetMs.current = serverMs - Date.now()
+                  const calibrated = buildLocationPayload(selectedTrip.id, position, {
+                    eventId,
+                    clockOffsetMs: gpsClockOffsetMs.current,
+                  })
+                  if (calibrated.ok) {
+                    await publishLocation(calibrated.payload, true)
+                    return
+                  }
+                }
+              }
+              setLocationStatus('error')
+              setLocationError(!navigator.onLine
+                ? 'Network unavailable. GPS sharing will retry automatically when the connection returns.'
+                : `GPS location could not be saved: ${parsedError.message}`)
+              return
+            }
+            const location = data?.location
+            if (typeof location?.recorded_at !== 'string') {
+              setLocationStatus('error')
+              setLocationError('GPS update was accepted without a server timestamp. The map will wait for a valid update.')
+              return
+            }
+            setGpsByTrip((current) => ({
+              ...current,
+              [selectedTrip.id]: {
+                latitude: position.coords.latitude,
+                longitude: position.coords.longitude,
+                accuracyM: position.coords.accuracy,
+                recordedAt: location.recorded_at,
+              },
+            }))
+            setLocationStatus('sent')
+            setLocationError('')
+          } catch (error: unknown) {
+            if (!alive) return
+            setLocationStatus('error')
+            setLocationError(`GPS location could not be saved: ${error instanceof Error ? error.message : 'Unexpected network error'}`)
+          }
+        }
+
+        void publishLocation(initialPayload.payload, false).finally(() => { requestInFlight = false })
       }, (error) => {
         requestInFlight = false
         if (!alive) return
@@ -762,36 +802,64 @@ function Dashboard({ profile, userId, onSignOut, authError }: { profile: Profile
       setToast(`Notification could not be marked read: ${error instanceof Error ? error.message : 'Unexpected network error'}`)
     }
   }
-  const recordAttendance = async (value: string, verification: 'qr' | 'manual' = 'qr', reason?: string) => {
-    if (!selectedTrip) throw new Error('Select a trip before scanning.')
-    if (!isAttendanceEligibleStatus(selectedTrip.status)) {
+  const recordAttendance = async (value: string, options: {
+    verification?: 'qr' | 'manual'
+    reason?: string
+    eventType?: AttendanceType
+    tripId?: string
+    clientEventId?: string
+    occurredAt?: string
+  } = {}) => {
+    const trip = trips.find((item) => item.id === (options.tripId ?? selectedTrip?.id))
+    if (!trip) throw new Error('Select an assigned trip before recording attendance.')
+    if (!isAttendanceEligibleStatus(trip.status)) {
       throw new Error('Attendance is available only for active or delayed trips.')
     }
     if (!supabase) throw new Error('Supabase is not configured.')
-    const clientEventId = crypto.randomUUID()
-    const occurredAt = new Date().toISOString()
+    const verification = options.verification ?? 'qr'
+    const requestedEventType = options.eventType ?? eventType
+    const clientEventId = options.clientEventId ?? crypto.randomUUID()
+    const occurredAt = options.occurredAt ?? new Date().toISOString()
     let duplicate = false
+    let confirmedEvent: { trip_id: string; student_id: string; event_type: AttendanceType; verification: 'qr' | 'manual' } | null = null
     try {
       const { data, error } = await supabase.functions.invoke('record-attendance', {
-        body: { tripId: selectedTrip.id, studentQr: value, eventType, verification, reason, clientEventId, occurredAt },
+        body: { tripId: trip.id, studentQr: value, eventType: requestedEventType, verification, reason: options.reason, clientEventId, occurredAt },
       })
       if (error) throw error
+      const event = data?.event
+      if (!event || event.trip_id !== trip.id || typeof event.student_id !== 'string'
+        || event.event_type !== requestedEventType || event.verification !== verification
+        || typeof data?.duplicate !== 'boolean') {
+        throw new Error('The server did not confirm the requested attendance event.')
+      }
       duplicate = data?.duplicate === true
+      confirmedEvent = event
     } catch (attendanceError) {
       const message = attendanceError instanceof Error ? attendanceError.message : 'Unexpected attendance error'
       const isNetworkFailure = !navigator.onLine || /fetch|network|failed to send|connection|timeout/i.test(message)
-      if (isNetworkFailure && userId) {
-        const pendingEvent = { clientEventId, ownerId: userId, tripId: selectedTrip.id, studentIdentifier: value, eventType, verification, reason, occurredAt, queuedAt: new Date().toISOString() }
+      if (isNetworkFailure && verification === 'qr' && userId) {
+        const pendingEvent = { clientEventId, ownerId: userId, tripId: trip.id, studentIdentifier: value, eventType: requestedEventType, verification, reason: options.reason, occurredAt, queuedAt: new Date().toISOString() }
         await enqueueAttendance(pendingEvent)
         setPendingAttendance(await readAttendanceOutbox().then((items) => items.filter((item) => item.ownerId === userId)))
-        setToast('Connection unavailable. Attendance saved on this device and marked pending sync.')
+        setToast('Connection unavailable. QR attendance is queued on this device and marked pending sync.')
         return
       }
       throw new Error(message)
     }
+    const recordedEvent = confirmedEvent
+    if (recordedEvent) {
+      setStudents((current) => current.map((student) => student.tripId === recordedEvent.trip_id && student.id === recordedEvent.student_id
+        ? {
+          ...student,
+          boarded: student.boarded || recordedEvent.event_type === 'boarding' || recordedEvent.event_type === 'dropoff',
+          dropped: student.dropped || recordedEvent.event_type === 'dropoff',
+        }
+        : student))
+    }
     setToast(duplicate
-      ? `Student ${eventType === 'boarding' ? 'boarding' : 'drop-off'} was already recorded.`
-      : `Student ${eventType === 'boarding' ? 'boarding' : 'drop-off'} recorded.`)
+      ? `Student ${requestedEventType === 'boarding' ? 'boarding' : 'drop-off'} was already recorded.`
+      : `Student ${requestedEventType === 'boarding' ? 'boarding' : 'drop-off'} recorded.`)
     setDataRefresh((value) => value + 1)
   }
 
@@ -818,7 +886,10 @@ function Dashboard({ profile, userId, onSignOut, authError }: { profile: Profile
   const actions = (
     <>
       {role === 'driver' && selectedTrip?.status === 'scheduled' && <button className="primary-button compact" onClick={() => void startTrip()}><Navigation size={15} /> Start assigned trip</button>}
-      {role === 'driver' && attendanceTripActive && <button className="primary-button compact" onClick={() => setScanOpen(true)}><QrCode size={15} /> Scan student</button>}
+      {role === 'driver' && attendanceTripActive && <>
+        <button className="primary-button compact" onClick={() => setScanOpen(true)}><QrCode size={15} /> Scan QR Code</button>
+        <button className="secondary-button compact" onClick={() => setManualOpen(true)}>Mark Attendance Manually</button>
+      </>}
       {(role === 'college_admin' || role === 'transport_manager') && <button className="secondary-button compact" onClick={() => setAssignOpen(true)}><Plus size={15} /> Assign trip</button>}
     </>
   )
@@ -855,7 +926,7 @@ function Dashboard({ profile, userId, onSignOut, authError }: { profile: Profile
             }} />}
             {page === 'attendance' && <AttendancePage role={role} students={selectedTripStudents} selectedTrip={selectedTrip} eventType={eventType} setEventType={setEventType} onScan={() => setScanOpen(true)} onManual={() => setManualOpen(true)} />}
             {page === 'fleet' && <FleetPage role={role} trips={trips} onTrips={() => setPage('trips')} />}
-            {page === 'reports' && <ReportsPage role={role} trips={trips} lateAlerts={lateAlerts} outcomeTrend={tripOutcomeTrend} checkingDelays={checkingDelays} onCheckDelays={async () => {
+            {page === 'reports' && <ReportsPage role={role} trips={trips} lateAlerts={lateAlerts} outcomeTrend={tripOutcomeTrend} checkingDelays={checkingDelays} refreshKey={dataRefresh} onCheckDelays={async () => {
               setCheckingDelays(true)
               try {
                 if (!supabase) throw new Error('Supabase is not configured.')
@@ -876,8 +947,15 @@ function Dashboard({ profile, userId, onSignOut, authError }: { profile: Profile
         </div>
       </main>
       {scanOpen && <QRScanner onScan={recordAttendance} onClose={() => setScanOpen(false)} />}
-      {manualOpen && <ManualAttendanceDialog eventType={eventType} onClose={() => setManualOpen(false)} onSubmit={async (studentIdentifier, reason) => {
-        await recordAttendance(studentIdentifier, 'manual', reason)
+      {manualOpen && selectedTrip && attendanceTripActive && <ManualAttendanceDialog trip={selectedTrip} students={selectedTripStudents} onClose={() => setManualOpen(false)} onSubmit={async (request: ManualAttendanceRequest) => {
+        await recordAttendance(request.studentId, {
+          tripId: request.tripId,
+          eventType: request.eventType,
+          verification: 'manual',
+          reason: request.reason,
+          clientEventId: request.clientEventId,
+          occurredAt: request.occurredAt,
+        })
         setManualOpen(false)
       }} />}
       {incidentOpen && selectedTrip && <IncidentDialog tripId={selectedTrip.id} onClose={() => setIncidentOpen(false)} onSubmit={async (incidentType, description, clientEventId) => {
@@ -897,23 +975,6 @@ function Dashboard({ profile, userId, onSignOut, authError }: { profile: Profile
       {toast && <div className="toast"><Check size={16} />{toast}<button onClick={() => setToast('')} aria-label="Dismiss"><X size={15} /></button></div>}
     </div>
   )
-}
-
-function ManualAttendanceDialog({ eventType, onClose, onSubmit }: { eventType: 'boarding' | 'dropoff'; onClose: () => void; onSubmit: (studentIdentifier: string, reason: string) => Promise<void> }) {
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const studentIdentifier = String(form.get('studentIdentifier')).trim()
-    const reason = String(form.get('reason')).trim()
-    if (reason.length < 5) { setError('Enter a clear reason of at least five characters.'); return }
-    setSaving(true)
-    setError('')
-    try { await onSubmit(studentIdentifier, reason) }
-    catch (submitError) { setError(submitError instanceof Error ? submitError.message : 'Could not record manual verification.'); setSaving(false) }
-  }
-  return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="scanner-dialog" role="dialog" aria-modal="true" aria-labelledby="manual-title"><div className="dialog-heading"><div><span className="eyebrow">AUDITED EXCEPTION</span><h2 id="manual-title">Manual {eventType} verification</h2></div><button className="icon-button" onClick={onClose} aria-label="Close manual verification"><X size={18} /></button></div><p className="manual-intro">Use this only when a QR scan cannot be completed. The actor, time, verification method, and reason are recorded.</p><form className="auth-form" onSubmit={(event) => void submit(event)}><label>Student QR value or student number<input name="studentIdentifier" required autoComplete="off" placeholder="Scan value / student number" /></label><label>Reason for manual verification<textarea name="reason" minLength={5} required rows={3} placeholder="For example: camera unavailable at pickup" /></label>{error && <div className="error-banner">{error}</div>}<div className="manual-actions"><button className="secondary-button compact" type="button" onClick={onClose}>Cancel</button><button className="primary-button compact" type="submit" disabled={saving}>{saving ? 'Recording…' : 'Record with audit reason'} <Check size={14} /></button></div></form></section></div>
 }
 
 function IncidentDialog({ tripId, onClose, onSubmit }: { tripId: string; onClose: () => void; onSubmit: (incidentType: string, description: string, clientEventId: string) => Promise<void> }) {
@@ -1125,9 +1186,13 @@ function AttendancePage({ role, students, selectedTrip, eventType, setEventType,
 }) {
   const canRecord = role === 'driver' || role === 'transport_manager' || role === 'college_admin'
   const attendanceEnabled = Boolean(selectedTrip && isAttendanceEligibleStatus(selectedTrip.status))
-  return <><PageTitle eyebrow="SJCIT · INDIVIDUAL TRANSPORT RECORDS" title="Attendance" subtitle="Boarding and drop-off confirmations belong to a specific trip." actions={canRecord && <><button className="primary-button compact" onClick={onScan} disabled={!attendanceEnabled}><QrCode size={15} />Open QR scanner</button><button className="secondary-button compact" onClick={onManual} disabled={!attendanceEnabled}>Manual verification</button></>} />
-    {canRecord && <div className="attendance-controls"><div className="segmented"><button className={eventType === 'boarding' ? 'segment-active' : ''} onClick={() => setEventType('boarding')}><ArrowUpRight size={15} /> Boarding</button><button className={eventType === 'dropoff' ? 'segment-active' : ''} onClick={() => setEventType('dropoff')}><ArrowDownToLine size={15} /> Drop-off</button></div><span className="selected-context">Trip: <b>{selectedTrip?.route ?? 'No selected trip'}</b> · {selectedTrip?.vehicle ?? '—'}</span>{attendanceEnabled ? <span className="attendance-rule"><ShieldCheck size={15} /> Server validates assignment and duplicate scans</span> : <span className="attendance-rule" role="status">Attendance is available only for active or delayed trips.</span>}</div>}
-    <section className="panel attendance-table-panel"><div className="panel-header"><div><span className="eyebrow">{selectedTrip?.direction.toUpperCase() ?? 'TRIP'} PASSENGERS</span><h2>{students.length} student records</h2></div><span className="panel-count">{students.filter((student) => student.boarded).length} confirmed</span></div>{students.length ? <div className="trip-table-wrap"><table className="data-table attendance-table"><thead><tr><th>STUDENT</th><th>DEPARTMENT</th><th>BOARDING</th><th>DROP-OFF</th><th>QR</th></tr></thead><tbody>{students.map((student) => <tr key={student.id}><td><div className="table-person"><span className="student-initial">{student.fullName[0]}</span><span><b>{student.fullName}</b><small>{student.studentNumber}</small></span></div></td><td>{student.department}</td><td><span className={student.boarded ? 'attendance-confirmed' : 'attendance-pending'}>{student.boarded ? <><Check size={13} /> Confirmed</> : <><Clock3 size={13} /> Not recorded</>}</span></td><td><span className={student.dropped ? 'attendance-confirmed' : 'attendance-pending'}>{student.dropped ? <><Check size={13} /> Confirmed</> : <><Clock3 size={13} /> Pending</>}</span></td><td><button className="qr-mini" onClick={() => navigator.clipboard?.writeText(student.id)} title="Copy student QR identifier"><QrCode size={16} /></button></td></tr>)}</tbody></table></div> : <EmptyState title="No passenger records" detail="Passenger and attendance information will appear when trips are assigned." />}</section>
+  return <><PageTitle eyebrow="SJCIT · INDIVIDUAL TRANSPORT RECORDS" title="Attendance" subtitle="Boarding and drop-off confirmations belong to a specific trip." />
+    {canRecord && <div className="attendance-method-options">
+      <button className="attendance-method-button primary-button" onClick={onScan} disabled={!attendanceEnabled}><QrCode size={22} /><span><strong>Scan QR Code</strong><small>Verify a passenger using their assigned QR</small></span></button>
+      <button className="attendance-method-button secondary-button" onClick={onManual} disabled={!attendanceEnabled}><Users size={22} /><span><strong>Mark Attendance Manually</strong><small>Search this trip’s passenger list by name or USN</small></span></button>
+    </div>}
+    {canRecord && <div className="attendance-controls"><div className="segmented"><button className={eventType === 'boarding' ? 'segment-active' : ''} onClick={() => setEventType('boarding')}><ArrowUpRight size={15} /> Boarding</button><button className={eventType === 'dropoff' ? 'segment-active' : ''} onClick={() => setEventType('dropoff')}><ArrowDownToLine size={15} /> Drop-off</button></div><span className="selected-context">Trip: <b>{selectedTrip?.route ?? 'No selected trip'}</b> · {selectedTrip?.vehicle ?? '—'}</span>{attendanceEnabled ? <span className="attendance-rule"><ShieldCheck size={15} /> Both methods use server-side trip and passenger validation</span> : <span className="attendance-rule" role="status">Attendance is available only for active or delayed trips.</span>}</div>}
+    <section className="panel attendance-table-panel"><div className="panel-header"><div><span className="eyebrow">{selectedTrip?.direction.toUpperCase() ?? 'TRIP'} PASSENGERS</span><h2>{students.length} student records</h2></div><span className="panel-count">{students.filter((student) => student.boarded).length} boarded</span></div>{students.length ? <div className="trip-table-wrap"><table className="data-table attendance-table"><thead><tr><th>STUDENT</th><th>DEPARTMENT</th><th>BOARDING</th><th>DROP-OFF</th><th>QR</th></tr></thead><tbody>{students.map((student) => <tr key={student.id}><td><div className="table-person"><span className="student-initial">{student.fullName[0]}</span><span><b>{student.fullName}</b><small>{student.studentNumber}</small></span></div></td><td>{student.department}</td><td><span className={student.boarded ? 'attendance-confirmed' : 'attendance-pending'}>{student.boarded ? <><Check size={13} /> Boarded</> : <><Clock3 size={13} /> Not yet boarded</>}</span></td><td><span className={student.dropped ? 'attendance-confirmed' : 'attendance-pending'}>{student.dropped ? <><Check size={13} /> Dropped off</> : <><Clock3 size={13} /> Pending</>}</span></td><td><button className="qr-mini" onClick={() => navigator.clipboard?.writeText(student.id)} title="Copy student QR identifier"><QrCode size={16} /></button></td></tr>)}</tbody></table></div> : <EmptyState title="No passenger records" detail="Passenger and attendance information will appear when trips are assigned." />}</section>
     <p className="privacy-note"><ShieldCheck size={15} /> QR values identify a student only to the trip-validation function; they do not grant access to student records.</p>
   </>
 }
@@ -1141,11 +1206,12 @@ function FleetPage({ role, trips, onTrips }: { role: AppRole; trips: TransportTr
   </>
 }
 
-function ReportsPage({ role, trips, lateAlerts, outcomeTrend, checkingDelays, onCheckDelays }: { role: AppRole; trips: TransportTrip[]; lateAlerts: LateStudentAlert[]; outcomeTrend: TripOutcomeDay[]; checkingDelays: boolean; onCheckDelays: () => void }) {
+function ReportsPage({ role, trips, lateAlerts, outcomeTrend, checkingDelays, refreshKey, onCheckDelays }: { role: AppRole; trips: TransportTrip[]; lateAlerts: LateStudentAlert[]; outcomeTrend: TripOutcomeDay[]; checkingDelays: boolean; refreshKey: number; onCheckDelays: () => void }) {
   const canCheckDelays = role === 'college_admin' || role === 'transport_manager'
   return <><PageTitle eyebrow={role === 'hod' ? 'SJCIT · DEPARTMENT TRANSPORT' : 'SJCIT · SERVICE ANALYTICS'} title={role === 'hod' ? 'Department report' : 'Transport reports'} subtitle="Estimated vehicle delays, confirmed transport events, and service trends." actions={canCheckDelays && <button className="secondary-button compact" onClick={onCheckDelays} disabled={checkingDelays}><Activity size={14} />{checkingDelays ? 'Checking…' : 'Check delay threshold'}</button>} />
     <div className="report-grid">    <section className="panel chart-panel"><div className="panel-header"><div><span className="eyebrow">SCHEDULE RELIABILITY</span><h2>Verified campus arrivals</h2></div><span className="chart-period">Campus geofence evidence</span></div>{outcomeTrend.length ? <><div className="chart-legend"><span><i className="legend-on-time" />Arrived by schedule</span><span><i className="legend-delay" />Arrived after schedule</span></div><Suspense fallback={<div className="chart-box map-loading">Loading verified report…</div>}><ReportsChart data={outcomeTrend} /></Suspense></> : <div className="chart-empty"><FileBarChart2 size={24} /><b>No verified arrival history yet</b><span>Charts require an actual campus arrival event and a configured scheduled arrival time.</span></div>}</section>
       <section className="panel report-summary"><div className="panel-header"><div><span className="eyebrow">THIS PERIOD · SJCIT</span><h2>Trip summary</h2></div><Activity size={17} className="muted-icon" /></div><div className="report-number"><strong>{trips.length}</strong><span>visible trips</span></div><div className="report-line"><span>Completed</span><b>{trips.filter((trip) => trip.status === 'completed').length}</b></div><div className="report-line"><span>In progress</span><b>{trips.filter((trip) => trip.status === 'active').length}</b></div><div className="report-line"><span>Delayed / incident</span><b>{trips.filter((trip) => trip.status === 'delayed' || trip.status === 'incident').length}</b></div><div className="report-disclaimer"><ShieldCheck size={14} />Counts are limited by your signed-in role and department.</div></section></div>
+    {(role === 'college_admin' || role === 'transport_manager') && <AttendanceRecords refreshKey={refreshKey} />}
     <section className="panel attendance-table-panel">
       <div className="panel-header">
         <div><span className="eyebrow">{role === 'hod' ? 'DEPARTMENT LATE-STUDENT ALERTS' : 'ALL DEPARTMENT DELAY ALERTS'}</span><h2>{lateAlerts.length} transport record{lateAlerts.length === 1 ? '' : 's'}</h2></div>

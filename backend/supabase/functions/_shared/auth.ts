@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient, type User } from 'https://esm.sh/@supabase/supabase-js@2'
 import { writeAuditLog } from './audit.ts'
+import { buildCorsHeaders, buildCorsPreflightResponse, parseAllowedOrigins } from './cors.ts'
 import type { Database, Json } from './database.types.ts'
 
 export type SupabaseDbClient = SupabaseClient<Database>
@@ -19,13 +20,13 @@ export class AuthError extends Error {
   }
 }
 
-export function authFailureResponse(error: unknown) {
-  if (error instanceof AuthError) return json({ error: error.message }, error.status)
+export function authFailureResponse(error: unknown, request?: Request) {
+  if (error instanceof AuthError) return json({ error: error.message }, error.status, request)
   console.error(JSON.stringify({
     event: 'edge_authentication_failed',
     error: error instanceof Error ? error.message : 'Unexpected authentication failure',
   }))
-  return json({ error: 'Authentication could not be verified. Please try again.' }, 500)
+  return json({ error: 'Authentication could not be verified. Please try again.' }, 500, request)
 }
 
 function requiredEnvironment(name: string) {
@@ -49,39 +50,30 @@ export function isServiceRoleRequest(request: Request) {
   return Boolean(configuredKey && authorization.slice('Bearer '.length) === configuredKey)
 }
 
-function configuredFrontendOrigin() {
-  const configuredUrl = Deno.env.get('SJCIT_APP_URL')?.trim()
-  if (!configuredUrl) {
-    console.error(JSON.stringify({
-      event: 'cors_frontend_origin_missing',
-      required: 'SJCIT_APP_URL',
-    }))
-    return null
-  }
+let cachedCorsConfig: { key: string; origins: Set<string> } | null = null
 
-  const url = new URL(configuredUrl)
-  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback))
-    || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('SJCIT_APP_URL must be an HTTPS origin without a path; HTTP is allowed only for localhost development')
+function getAllowedOrigins() {
+  const corsOrigins = Deno.env.get('CORS_ORIGINS') ?? ''
+  const appUrl = Deno.env.get('SJCIT_APP_URL') ?? ''
+  const key = `${corsOrigins}\0${appUrl}`
+  if (!cachedCorsConfig || cachedCorsConfig.key !== key) {
+    cachedCorsConfig = { key, origins: parseAllowedOrigins(corsOrigins, appUrl) }
   }
-  return url.origin
+  return cachedCorsConfig.origins
 }
 
-const frontendOrigin = configuredFrontendOrigin()
-
-export const corsHeaders = {
-  ...(frontendOrigin
-    ? { 'Access-Control-Allow-Origin': frontendOrigin, 'Vary': 'Origin' }
-    : {}),
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+export function corsHeaders(request?: Request) {
+  return buildCorsHeaders(request, getAllowedOrigins())
 }
 
-export function json(body: unknown, status = 200) {
+export function corsPreflightResponse(request: Request) {
+  return buildCorsPreflightResponse(request, getAllowedOrigins())
+}
+
+export function json(body: unknown, status = 200, request?: Request) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...corsHeaders(request), 'Content-Type': 'application/json' },
   })
 }
 

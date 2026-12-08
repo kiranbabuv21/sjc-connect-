@@ -1,21 +1,21 @@
-import { authFailureResponse, corsHeaders, isStaff, json, requireUser } from '../_shared/auth.ts'
+import { authFailureResponse, corsPreflightResponse, isStaff, json, requireUser } from '../_shared/auth.ts'
 import { isUuid, readJsonObject } from '../_shared/http.ts'
 
 Deno.serve(async (request) => {
-  if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
-  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
+  if (request.method === 'OPTIONS') return corsPreflightResponse(request)
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, request)
 
   let actor: Awaited<ReturnType<typeof requireUser>>
   try {
     actor = await requireUser(request)
   } catch (error) {
-    return authFailureResponse(error)
+    return authFailureResponse(error, request)
   }
   const { db, user, profile } = actor
-  if (!isStaff(profile.role)) return json({ error: 'Only transport staff can record fee payments' }, 403)
+  if (!isStaff(profile.role)) return json({ error: 'Only transport staff can record fee payments' }, 403, request)
 
   const parsed = await readJsonObject(request)
-  if (!parsed.ok) return json({ error: parsed.error }, parsed.status)
+  if (!parsed.ok) return json({ error: parsed.error }, parsed.status, request)
   const { feeId, amount, method = 'manual', reference = null, clientEventId } = parsed.value
   const eventId = typeof clientEventId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientEventId)
     ? clientEventId
@@ -26,7 +26,7 @@ Deno.serve(async (request) => {
     || method !== 'manual' || (reference !== null && typeof reference !== 'string')
     || (typeof reference === 'string' && reference.length > 200)
     || (clientEventId !== undefined && eventId !== clientEventId)) {
-    return json({ error: 'Provide a fee record, positive manually recorded amount, and valid client event ID when supplied' }, 400)
+    return json({ error: 'Provide a fee record, positive manually recorded amount, and valid client event ID when supplied' }, 400, request)
   }
 
   try {
@@ -47,9 +47,9 @@ Deno.serve(async (request) => {
         : status === 404 ? 'Fee record was not found.'
           : status === 403 ? 'Only active transport staff can record fee payments.'
             : paymentError.message
-      return json({ error: message }, status)
+      return json({ error: message }, status, request)
     }
-    if (typeof paymentId !== 'string') return json({ error: 'Payment transaction returned no payment ID' }, 500)
+    if (typeof paymentId !== 'string') return json({ error: 'Payment transaction returned no payment ID' }, 500, request)
 
     const { data: payment, error: lookupError } = await db.from('transport_fee_payments')
       .select('id,fee_id,amount,paid_at,method')
@@ -61,15 +61,15 @@ Deno.serve(async (request) => {
         paymentId,
         error: lookupError?.message ?? 'Payment not returned by lookup',
       }))
-      return json({ error: 'Payment was recorded but could not be reloaded. Retry with the same client event ID.' }, 500)
+      return json({ error: 'Payment was recorded but could not be reloaded. Retry with the same client event ID.' }, 500, request)
     }
-    return json({ payment }, 201)
+    return json({ payment }, 201, request)
   } catch (error) {
     console.error(JSON.stringify({
       event: 'payment_record_failed',
       actorUserId: user.id,
       error: error instanceof Error ? error.message : 'Unexpected payment error',
     }))
-    return json({ error: 'Payment could not be recorded. Please retry with the same client event ID.' }, 500)
+    return json({ error: 'Payment could not be recorded. Please retry with the same client event ID.' }, 500, request)
   }
 })

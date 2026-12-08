@@ -5,6 +5,7 @@ import test from 'node:test'
 const migration = readFileSync(new URL('../../migrations/202612060001_operational_write_hardening.sql', import.meta.url), 'utf8')
 const rollback = readFileSync(new URL('../../rollback/202612060001_operational_write_hardening.rollback.sql', import.meta.url), 'utf8')
 const authSource = readFileSync(new URL('./auth.ts', import.meta.url), 'utf8')
+const corsSource = readFileSync(new URL('./cors.ts', import.meta.url), 'utf8')
 const adminWorkspace = readFileSync(new URL('../../../../frontend/src/components/AdminWorkspace.tsx', import.meta.url), 'utf8')
 
 test('anonymous table grants are revoked without changing authenticated reads', () => {
@@ -50,8 +51,10 @@ test('rollback restores the prior grants and write policies', () => {
   assert.match(rollback, /grant all privileges on table[\s\S]*?public\.transport_fees[\s\S]*?to authenticated;/i)
 })
 
-test('CORS is bound to the configured frontend origin, never a wildcard', () => {
+test('CORS is bound to configured origins from CORS_ORIGINS or SJCIT_APP_URL, never a wildcard', () => {
+  assert.match(authSource, /Deno\.env\.get\('CORS_ORIGINS'\)/)
   assert.match(authSource, /Deno\.env\.get\('SJCIT_APP_URL'\)/)
-  assert.match(authSource, /'Access-Control-Allow-Origin': frontendOrigin/)
+  assert.match(corsSource, /'Access-Control-Allow-Origin': matchedOrigin/)
   assert.doesNotMatch(authSource, /'Access-Control-Allow-Origin':\s*'\*'/)
+  assert.doesNotMatch(corsSource, /'Access-Control-Allow-Origin':\s*'\*'/)
 })

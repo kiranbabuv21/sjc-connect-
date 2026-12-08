@@ -1,7 +1,7 @@
 import {
   createServiceRoleClient,
   authFailureResponse,
-  corsHeaders,
+  corsPreflightResponse,
   isServiceRoleRequest,
   isStaff,
   json,
@@ -16,10 +16,10 @@ import {
 } from '../_shared/late-alert-logic.ts'
 
 Deno.serve(async (request) => {
-  if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
-  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
+  if (request.method === 'OPTIONS') return corsPreflightResponse(request)
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, request)
   const parsed = await readJsonObject(request)
-  if (!parsed.ok) return json({ error: parsed.error }, parsed.status)
+  if (!parsed.ok) return json({ error: parsed.error }, parsed.status, request)
   const startedAt = performance.now()
 
   let db: SupabaseDbClient
@@ -28,11 +28,11 @@ Deno.serve(async (request) => {
       db = createServiceRoleClient()
     } else {
       const { db: userDb, profile } = await requireUser(request)
-      if (!isStaff(profile.role)) return json({ error: 'Only transport staff can run delay checks' }, 403)
+      if (!isStaff(profile.role)) return json({ error: 'Only transport staff can run delay checks' }, 403, request)
       db = userDb
     }
   } catch (error) {
-    return authFailureResponse(error)
+    return authFailureResponse(error, request)
   }
 
   let jobs: { trip_id: string; claim_token: string }[] | null
@@ -49,11 +49,11 @@ Deno.serve(async (request) => {
       event: 'transport_alert_job_claim_failed',
       error: error instanceof Error ? error.message : 'Unexpected claim error',
     }))
-    return json({ error: 'Could not claim transport alert work. Please retry.' }, 500)
+    return json({ error: 'Could not claim transport alert work. Please retry.' }, 500, request)
   }
   if (claimError) {
     console.error(JSON.stringify({ event: 'transport_alert_job_claim_failed', error: claimError.message }))
-    return json({ error: 'Could not claim transport alert work. Please retry.' }, 500)
+    return json({ error: 'Could not claim transport alert work. Please retry.' }, 500, request)
   }
 
   let processed = 0
@@ -146,5 +146,5 @@ Deno.serve(async (request) => {
     failed,
     processingDurationMs,
     workerDurationMs: performance.now() - startedAt,
-  }, failed || notificationFailures ? 500 : 200)
+  }, failed || notificationFailures ? 500 : 200, request)
 })

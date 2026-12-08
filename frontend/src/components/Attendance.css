@@ -1,0 +1,43 @@
+.attendance-method-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 14px}
+.attendance-method-button{min-height:74px;display:flex;align-items:center;justify-content:flex-start;gap:12px;padding:13px 16px;text-align:left}
+.attendance-method-button>span{display:grid;gap:4px}
+.attendance-method-button strong{font-size:13px}
+.attendance-method-button small{font-size:11px;opacity:.78}
+.manual-attendance-dialog{width:min(820px,100%);max-height:min(90vh,850px);overflow:auto}
+.manual-passenger-search{display:flex;align-items:center;gap:10px;height:48px;padding:0 12px;border:1px solid #e3e7e0;border-radius:4px;background:#fff;color:#819084}
+.manual-passenger-search input{width:100%;height:100%;border:0;outline:0;background:transparent;color:#35443a;font:inherit;font-size:14px}
+.manual-passenger-search input:focus-visible{outline:2px solid #6f9c79;outline-offset:3px}
+.manual-passenger-list{display:grid;gap:9px;max-height:54vh;overflow:auto;margin-top:12px;padding:2px}
+.manual-passenger-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding:14px;border:1px solid #e7eae4;border-radius:5px;background:#fff}
+.manual-passenger-details h3,.manual-confirm-student h3{margin:8px 0 3px;color:#35443a;font-size:16px}
+.manual-passenger-details p,.manual-confirm-student p{margin:0;color:#7e8b80;font-size:12px}
+.manual-passenger-actions{display:flex;gap:8px}
+.manual-passenger-actions button{min-height:46px;padding:0 13px;white-space:nowrap}
+.manual-action-hint{grid-column:1/-1;color:#8a7951;font-size:11px}
+.manual-attendance-status{display:inline-flex;align-items:center;width:max-content;padding:5px 8px;border-radius:999px;font-size:11px;font-weight:700}
+.status-not-boarded{background:#f4f1e7;color:#837344}
+.status-boarded{background:#e8f2e9;color:#477453}
+.status-dropped{background:#e9eef8;color:#4e6386}
+.manual-empty-state{padding:30px 12px;text-align:center;color:#7e8b80;font-size:13px}
+.manual-dialog-footer{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid #edf0eb;color:#7e8b80;font-size:11px}
+.manual-confirm-form{display:grid;gap:15px;margin-top:12px}
+.manual-confirm-student{padding:16px;border:1px solid #e7eae4;border-radius:5px;background:#fbfcfa}
+.manual-confirm-student strong{display:block;margin-top:16px;color:#35443a;font-size:14px}
+.manual-reason{display:grid;gap:7px;color:#59665c;font-size:12px;font-weight:700}
+.manual-reason textarea{width:100%;resize:vertical;padding:10px 12px;border:1px solid #e3e7e0;border-radius:4px;background:#fff;color:#35443a;font:inherit;font-size:13px}
+.manual-confirm-actions{display:flex;justify-content:flex-end;gap:9px}
+.manual-confirm-actions button{min-height:46px}
+.attendance-records-panel{margin-top:14px;padding:16px}
+.attendance-records-note{margin:0 0 12px;color:#7e8b80;font-size:11px;line-height:1.5}
+.attendance-records-table{min-width:860px}
+.attendance-records-table td{height:60px;white-space:normal;line-height:1.4}
+.attendance-records-table td small{display:block;margin-top:4px;color:#849087;font-size:10px}
+.attendance-verification-badge{display:inline-flex;padding:5px 8px;border-radius:999px;font-size:10px;font-weight:700;white-space:nowrap}
+.verification-qr{background:#e8f2e9;color:#477453}
+.verification-manual{background:#f4efe4;color:#88713f}
+.attendance-records-table .attendance-recorded-by{overflow-wrap:anywhere}
+.attendance-records-table .attendance-reason{max-width:180px;color:#88713f}
+.attendance-time{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#566359}
+.attendance-records-message{display:flex;align-items:center;gap:9px;min-height:90px;color:#7e8b80;font-size:12px}
+.attendance-records-empty{min-height:130px}
+@media(max-width:700px){.attendance-method-options{grid-template-columns:1fr}.attendance-method-button{min-height:68px}.manual-passenger-card{grid-template-columns:1fr;gap:12px}.manual-passenger-actions{display:grid;grid-template-columns:1fr 1fr}.manual-passenger-actions button{justify-content:center;white-space:normal}.manual-action-hint{grid-column:auto}.manual-attendance-dialog{max-height:94vh;padding:14px}.manual-passenger-list{max-height:48vh}.manual-confirm-actions{display:grid;grid-template-columns:1fr 1fr}.attendance-records-panel{padding:12px}}

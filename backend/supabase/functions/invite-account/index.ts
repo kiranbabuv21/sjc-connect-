@@ -1,4 +1,4 @@
-import { authFailureResponse, corsHeaders, createServiceRoleClient, json, requireUser } from '../_shared/auth.ts'
+import { authFailureResponse, corsPreflightResponse, createServiceRoleClient, json, requireUser } from '../_shared/auth.ts'
 import { isUuid, readJsonObject } from '../_shared/http.ts'
 import { getInvitationRedirectUrl } from '../_shared/invitation.ts'
 import { getInvitationFailure } from '../_shared/invitation-error.ts'
@@ -11,21 +11,21 @@ function isRole(value: unknown): value is typeof roles[number] {
 }
 
 Deno.serve(async (request) => {
-  if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
-  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
+  if (request.method === 'OPTIONS') return corsPreflightResponse(request)
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, request)
 
   let actor: Awaited<ReturnType<typeof requireUser>>
   try {
     actor = await requireUser(request)
   } catch (error) {
-    return authFailureResponse(error)
+    return authFailureResponse(error, request)
   }
   if (actor.profile.role !== 'college_admin') {
-    return json({ error: 'Only the College Administrator can provision accounts' }, 403)
+    return json({ error: 'Only the College Administrator can provision accounts' }, 403, request)
   }
 
   const parsed = await readJsonObject(request)
-  if (!parsed.ok) return json({ error: parsed.error }, parsed.status)
+  if (!parsed.ok) return json({ error: parsed.error }, parsed.status, request)
   const input = parsed.value
 
   const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
@@ -44,7 +44,7 @@ Deno.serve(async (request) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 320
     || fullName.length < 2 || fullName.length > 120
     || !isRole(role)) {
-    return json({ error: 'A valid email, full name, and supported role are required' }, 400)
+    return json({ error: 'A valid email, full name, and supported role are required' }, 400, request)
   }
   if ((requestId !== null && !isUuid(requestId))
     || (departmentId !== null && !isUuid(departmentId))
@@ -53,17 +53,17 @@ Deno.serve(async (request) => {
     || (role === 'hod' && !departmentId)
     || (role === 'student' && !studentNumber)
     || (role === 'parent' && !linkedStudentNumber)) {
-    return json({ error: 'Provide valid role-specific account details' }, 400)
+    return json({ error: 'Provide valid role-specific account details' }, 400, request)
   }
 
   const redirectTo = getInvitationRedirectUrl(Deno.env.get('SJCIT_APP_URL'))
   if (!redirectTo) {
-    return json({ error: 'Account invitations are not configured. Contact the project administrator.' }, 503)
+    return json({ error: 'Account invitations are not configured. Contact the project administrator.' }, 503, request)
   }
 
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
   const url = Deno.env.get('SUPABASE_URL')
-  if (!serviceKey || !url) return json({ error: 'Account provisioning is not configured on the server' }, 500)
+  if (!serviceKey || !url) return json({ error: 'Account provisioning is not configured on the server' }, 500, request)
 
   try {
     const adminClient = createServiceRoleClient()
@@ -73,22 +73,22 @@ Deno.serve(async (request) => {
         .eq('id', requestId).maybeSingle()
       if (requestError) {
         console.error(JSON.stringify({ event: 'account_access_request_lookup_failed', error: requestError.message }))
-        return json({ error: 'The access request could not be verified. Please retry.' }, 500)
+        return json({ error: 'The access request could not be verified. Please retry.' }, 500, request)
       }
       if (!accessRequest || accessRequest.status !== 'pending') {
-        return json({ error: 'This access request is no longer pending. Refresh the request list before continuing.' }, 409)
+        return json({ error: 'This access request is no longer pending. Refresh the request list before continuing.' }, 409, request)
       }
       if (accessRequest.email.toLowerCase() !== email || accessRequest.full_name !== fullName
         || accessRequest.requested_role !== role
         || accessRequest.student_number !== studentNumber
         || accessRequest.linked_student_number !== linkedStudentNumber) {
-        return json({ error: 'The invitation details do not match this access request. Refresh it and verify the submitted information.' }, 400)
+        return json({ error: 'The invitation details do not match this access request. Refresh it and verify the submitted information.' }, 400, request)
       }
     }
     const { data: existingUserId, error: lookupError } = await adminClient.rpc('find_auth_user_id', { p_email: email })
     if (lookupError) {
       console.error(JSON.stringify({ event: 'account_auth_lookup_failed', error: lookupError.message }))
-      return json({ error: 'The Auth account could not be checked. Please retry.' }, 500)
+      return json({ error: 'The Auth account could not be checked. Please retry.' }, 500, request)
     }
 
     let userId: string | null = existingUserId
@@ -106,7 +106,7 @@ Deno.serve(async (request) => {
             error: inviteError?.message ?? retryLookupError?.message ?? 'Auth invitation returned no user',
           }))
           const failure = getInvitationFailure(inviteError, Boolean(retryLookupError))
-          return json({ error: failure.message }, failure.status)
+          return json({ error: failure.message }, failure.status, request)
         }
         userId = racedUserId
       } else {
@@ -114,7 +114,7 @@ Deno.serve(async (request) => {
         createdAuthUser = true
       }
     }
-    if (!userId) return json({ error: 'Auth account could not be resolved. Please retry or contact the administrator.' }, 500)
+    if (!userId) return json({ error: 'Auth account could not be resolved. Please retry or contact the administrator.' }, 500, request)
 
     const { error: profileError } = await adminClient.rpc('provision_account_profile', {
       p_user_id: userId,
@@ -131,11 +131,11 @@ Deno.serve(async (request) => {
         const { error: cleanupError } = await adminClient.auth.admin.deleteUser(userId)
         if (cleanupError) {
           console.error(JSON.stringify({ event: 'account_invitation_cleanup_failed', userId, error: cleanupError.message }))
-          return json({ error: 'Provisioning failed and the new invitation could not be removed. Contact the project administrator before retrying.' }, 500)
+          return json({ error: 'Provisioning failed and the new invitation could not be removed. Contact the project administrator before retrying.' }, 500, request)
         }
       }
       const failure = getProvisioningFailure(profileError.message)
-      return json({ error: failure.message }, failure.status)
+      return json({ error: failure.message }, failure.status, request)
     }
 
     if (requestId) {
@@ -150,7 +150,7 @@ Deno.serve(async (request) => {
         }))
         return json({
           error: 'The account was provisioned, but the access request was not marked approved. Verify the account and request before retrying.',
-        }, 500)
+        }, 500, request)
       }
     }
 
@@ -163,14 +163,14 @@ Deno.serve(async (request) => {
     })
     if (auditError) {
       console.error(JSON.stringify({ event: 'account_audit_write_failed', userId, error: auditError.message }))
-      return json({ error: 'The account was provisioned, but its audit record was not saved. Verify the account before retrying.' }, 500)
+      return json({ error: 'The account was provisioned, but its audit record was not saved. Verify the account before retrying.' }, 500, request)
     }
-    return json({ userId, invited: createdAuthUser, provisioned: true }, createdAuthUser ? 201 : 200)
+    return json({ userId, invited: createdAuthUser, provisioned: true }, createdAuthUser ? 201 : 200, request)
   } catch (error) {
     console.error(JSON.stringify({
       event: 'account_provisioning_failed',
       error: error instanceof Error ? error.message : 'Unexpected account provisioning error',
     }))
-    return json({ error: 'Account provisioning failed. Please retry or contact the project administrator.' }, 500)
+    return json({ error: 'Account provisioning failed. Please retry or contact the project administrator.' }, 500, request)
   }
 })
